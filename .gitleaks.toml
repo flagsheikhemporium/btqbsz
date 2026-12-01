@@ -1,0 +1,64 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+# gitleaks configuration for the dexterm public repo. Extends the default rules; the allow-lists below are the
+# only exceptions and each has a reason. Everything else that gitleaks flags fails CI.
+# Note (gitleaks 8.30): an allow-list with `paths` exempts the WHOLE file even when it also has `regexes`
+# (condition = "AND" did not narrow it in testing), so line-level exceptions are regex-only and anchored on
+# the exact test line.
+title = "dexterm"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Recorded public market data. The data fixtures are HTTP recordings of DexScreener / Jupiter / GeckoTerminal responses: 44-char base58 strings are Solana mint and wallet addresses, 87/88-char ones are transaction signatures (tx_hash). None of them is a credential."
+paths = ['''packages/data/fixtures/.*\.json''']
+
+[[allowlists]]
+description = "Test doubles. The three tests below define an obviously fake token / key constant to exercise redaction and ticket code paths; the values are not real credentials."
+paths = ['''packages/data/test/(paper|task-1298|task-1313)\.test\.ts''']
+regexTarget = "line"
+regexes = ['''(FAKE_KEY|TOKEN|token) = ['"]''']
+
+[[allowlists]]
+description = "packages/agents/test/bus.test.ts: `idempotency_key: 'dup-key-…'` is the idempotency key of a test proposal (the dedupe path), not a credential."
+regexTarget = "line"
+regexes = ['''idempotency_key: 'dup-key-[0-9]+''']
+
+[[allowlists]]
+description = "packages/data/test/intel-1340.test.ts: the CEX and LP_AUTH constants are well-known public Solana accounts (an exchange hot wallet and the Raydium AMM authority) used as labelled counterparties in the rules fixture."
+regexTarget = "line"
+regexes = ['''const POOL = addr\(3\), DEV = addr\(1\), FUNDER_B = addr\(2\), CEX = ''']
+
+[[allowlists]]
+description = "packages/agents/test/malicious-1345.test.ts: `idempotency_key: 'esc-…'` / `'inject-key-…'` are idempotency keys of refused test proposals in the malicious-agent suite, not credentials."
+regexTarget = "line"
+regexes = ['''idempotency_key: '(esc-[0-9]{8}|inject-key-[0-9]{4})'[ ,}]''']
+
+[[allowlists]]
+description = "packages/cli/test/x-ui-1357.test.ts: `access_token: 'at-xyz-1234567890'` is the fake X OAuth token a test stores to render the logged-in status line (task-1375); it is written only into the test's temp home dir."
+regexTarget = "line"
+regexes = ['''store\.setTokens\(\{ access_token: 'at-xyz-1234567890', refresh_token: 'rt-1', ''']
+
+[[allowlists]]
+description = "packages/autotrade/test/chat-attacks-1527.test.ts (task-1527, release 0.1.7): the Telegram redaction attack test feeds self-made fakes (a patterned uuid in a Helius RPC URL, `api_key=abc123def456`) to the redactor and asserts they come out as [url] / [key]; they are not credentials."
+regexTarget = "line"
+regexes = [
+  '''const RPC = 'https://mainnet\.helius-rpc\.com/\?api-key=0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0';''',
+  '''\['api_key=abc123def456', /api_key=\\\[key\\\]/\]''',
+]
+
+[[allowlists]]
+description = "packages/autotrade/test/{executor-kit,compromised-limits}-1654.test.ts (task-1654, release 0.2.0): self-labelled HMAC secrets (`kit-test-secret-…`, `listener-secret-…`) that sign only fake test signals and heartbeats in a temp home; not credentials."
+regexTarget = "line"
+regexes = [
+  '''^const SECRET = 'kit-test-secret-0123456789abcdef';''',
+  '''^  const secret = 'listener-secret-0123456789abcdef';''',
+]
+
+[[allowlists]]
+description = "packages/autotrade/test/tg-readonly-2146.test.ts (task-2146, release 0.2.2): the Telegram read-only redaction test builds a self-made error string (`api_key=abcdef0123456789abcdef`, `token=sk-live-0123456789abcdef`, a fake home path) and asserts none of it reaches a bot reply; they are not credentials."
+regexTarget = "line"
+regexes = [
+  '''const LEAKY = `ENOENT: open '\$\{SECRET_PATH\}' on \$\{FAKE_HOST\}\.local api_key=abcdef0123456789abcdef https://api\.example\.com/v1\?token=sk-live-0123456789abcdef`;''',
+  '''for \(const bad of \[FAKE_HOST, FAKE_USER, '/Users', '\.dexterm', 'telegram\.key', 'abcdef0123456789abcdef', 'sk-live', 'token=', 'https://', '0,1,2,3'\]\) \{''',
+]

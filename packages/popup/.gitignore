@@ -1,0 +1,5 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+# Rust build output for the wry shell (rebuild with `npm run build:shell`); Cargo.lock IS committed for
+# reproducible offline builds.
+shell/wry/target/
+node_modules/

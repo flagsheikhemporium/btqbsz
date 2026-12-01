@@ -1,0 +1,77 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+// task-1366 — display.priceMode in the customization config: schema, defaults, v3 → v4 migration, workspaces.
+// task-1537: the default is now mcap (CONFIG_VERSION 5); the v4 → v5 step is tested in price-basis-1537.test.ts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { validateConfig, defaultConfig, migrate, CONFIG_VERSION, PRICE_MODES, DEFAULT_PRICE_MODE, validate } from '../src/schema.ts';
+import { loadConfig, configPath, applyAndJournal, undoLast } from '../src/config.ts';
+import { captureWorkspace, validateWorkspace } from '../src/workspace.ts';
+
+const tmp = (): string => mkdtempSync(join(tmpdir(), 'dexterm-1366-'));
+
+test('schema: display.priceMode is price | mcap, default mcap (task-1537); anything else is refused by name', () => {
+  assert.equal(CONFIG_VERSION, 5);
+  assert.deepEqual([...PRICE_MODES], ['price', 'mcap']);
+  assert.equal(DEFAULT_PRICE_MODE, 'mcap');
+  assert.deepEqual(defaultConfig().display, { priceMode: 'mcap' });
+  assert.deepEqual(validateConfig({ ...defaultConfig(), display: { priceMode: 'mcap' } }), []);
+  assert.deepEqual(validateConfig({ ...defaultConfig(), display: {} }), []);
+  assert.ok(validateConfig({ ...defaultConfig(), display: { priceMode: 'fdv' } }).some((e) => e.path === '/display/priceMode' && /price, mcap/.test(e.msg)));
+  assert.ok(validateConfig({ ...defaultConfig(), display: { priceMode: 'mcap', sign: true } }).some((e) => e.path === '/display/sign' && e.msg === 'unknown key'));
+});
+
+test('migration v3 → v4 adds display.priceMode (the default, mcap since task-1537) and keeps everything else', () => {
+  const v3 = { ...defaultConfig(), version: 3, theme: { name: 'ember', overrides: {}, user: {} }, rules: [] } as Record<string, unknown>;
+  delete v3.display;
+  const m = migrate(v3);
+  assert.deepEqual(m.errors, []);
+  assert.equal(m.from, 3);
+  assert.equal(m.config.version, 5);
+  assert.deepEqual(m.config.display, { priceMode: 'mcap' });
+  assert.equal(m.config.theme?.name, 'ember');
+  assert.ok(m.notes.some((n) => /display\.priceMode = mcap/.test(n)));
+  // a v3 file with a valid hand-written display keeps it; a bad one falls back to the default
+  assert.deepEqual(migrate({ ...v3, display: { priceMode: 'mcap' } }).config.display, { priceMode: 'mcap' });
+  assert.deepEqual(migrate({ ...v3, display: { priceMode: 'nope' } }).config.display, { priceMode: 'mcap' });
+  // a journaled user choice of price survives the whole chain
+  assert.deepEqual(migrate({ ...v3, display: { priceMode: 'price' } }, { journaledPriceMode: 'price' }).config.display, { priceMode: 'price' });
+  // the full chain from v1 lands on v5 with the default display
+  const m1 = migrate({ theme: 'paper' });
+  assert.deepEqual(m1.errors, []);
+  assert.equal(m1.config.version, 5);
+  assert.deepEqual(m1.config.display, { priceMode: 'mcap' });
+});
+
+test('loader: a v3 config.json on disk is migrated to v5 with a backup', () => {
+  const home = tmp();
+  const v3 = { ...defaultConfig(), version: 3 } as Record<string, unknown>;
+  delete v3.display;
+  writeFileSync(configPath(home), JSON.stringify(v3));
+  const l = loadConfig(home);
+  assert.equal(l.ok, true, l.errors.join('; '));
+  assert.equal(l.config.display?.priceMode, 'mcap');
+  assert.ok(existsSync(`${configPath(home)}.bak-v3`));
+  assert.equal(JSON.parse(readFileSync(configPath(home), 'utf8')).version, 5);
+});
+
+test('persistence: priceMode round-trips through the journal and undo restores it', () => {
+  const home = tmp();
+  writeFileSync(configPath(home), JSON.stringify(defaultConfig()));
+  applyAndJournal(home, [{ op: 'add', path: '/display/priceMode', value: 'price' }], { actor: 'user', why: 'test', now: 1 });
+  assert.equal(loadConfig(home).config.display?.priceMode, 'price');
+  assert.throws(() => applyAndJournal(home, [{ op: 'add', path: '/display/priceMode', value: 'usd' }], { actor: 'user', why: 'bad' }), /refused: \/display\/priceMode/);
+  assert.equal(undoLast(home, 2).ok, true);
+  assert.equal(loadConfig(home).config.display?.priceMode, 'mcap');
+});
+
+test('workspaces carry an optional priceMode; capture saves it only when it is not the default', () => {
+  assert.deepEqual(validate('workspace', { name: 'trench', priceMode: 'mcap' }), []);
+  assert.ok(validateWorkspace({ name: 'x', priceMode: 'fdv' } as never).some((e) => e.path === '/priceMode'));
+  const base = { screen: 'screener', theme: 'cyberspace', intensity: 'fever' as const };
+  assert.equal(captureWorkspace('a', { ...base, priceMode: 'price' }).priceMode, 'price');
+  assert.equal(captureWorkspace('b', { ...base, priceMode: 'mcap' }).priceMode, undefined);
+  assert.equal(captureWorkspace('c', base).priceMode, undefined);
+});
